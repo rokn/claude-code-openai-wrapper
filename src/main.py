@@ -599,7 +599,9 @@ def apply_client_tools(request, claude_options) -> bool:
     claude_options["client_tools"] = request.tools
     claude_options["disallowed_tools"] = CLAUDE_TOOLS
     claude_options.pop("allowed_tools", None)
-    claude_options["max_turns"] = 3
+    # One turn: the run stops at the first stub tool call, but the CLI keeps going to
+    # max_turns on its own, re-sending the whole context for each extra (discarded) turn.
+    claude_options["max_turns"] = 1
     claude_options["permission_mode"] = "bypassPermissions"
     logger.info(f"Client tools enabled: {[t['function']['name'] for t in request.tools]}")
     return True
@@ -627,7 +629,7 @@ async def generate_streaming_response(
         )
 
         # Convert messages to prompt
-        prompt, system_prompt = MessageAdapter.messages_to_prompt(all_messages)
+        prompt, system_prompt = MessageAdapter.messages_to_parts(all_messages)
 
         # Add sampling instructions from temperature/top_p if present
         sampling_instructions = request.get_sampling_instructions()
@@ -639,7 +641,7 @@ async def generate_streaming_response(
             logger.debug(f"Added sampling instructions: {sampling_instructions}")
 
         # Filter content for unsupported features
-        prompt = MessageAdapter.filter_content(prompt)
+        prompt = MessageAdapter.filter_parts(prompt)
         if system_prompt:
             system_prompt = MessageAdapter.filter_content(system_prompt)
 
@@ -916,7 +918,7 @@ async def chat_completions(
             )
 
             # Convert messages to prompt
-            prompt, system_prompt = MessageAdapter.messages_to_prompt(all_messages)
+            prompt, system_prompt = MessageAdapter.messages_to_parts(all_messages)
 
             # Add sampling instructions from temperature/top_p if present
             sampling_instructions = request_body.get_sampling_instructions()
@@ -928,7 +930,7 @@ async def chat_completions(
                 logger.debug(f"Added sampling instructions: {sampling_instructions}")
 
             # Filter content
-            prompt = MessageAdapter.filter_content(prompt)
+            prompt = MessageAdapter.filter_parts(prompt)
             if system_prompt:
                 system_prompt = MessageAdapter.filter_content(system_prompt)
 
@@ -1005,7 +1007,7 @@ async def chat_completions(
                 session_manager.add_assistant_response(actual_session_id, assistant_message)
 
             # Estimate tokens (rough approximation)
-            prompt_tokens = MessageAdapter.estimate_tokens(prompt)
+            prompt_tokens = MessageAdapter.estimate_tokens("\n\n".join(prompt))
             completion_tokens = MessageAdapter.estimate_tokens(assistant_content)
 
             # Create response

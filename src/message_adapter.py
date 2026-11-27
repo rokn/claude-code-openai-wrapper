@@ -3,24 +3,32 @@ from src.models import Message
 import re
 
 
+EMPTY_CONTENT_FALLBACK = "I understand you're testing the system. How can I help you today?"
+
+
 class MessageAdapter:
     """Converts between OpenAI message format and Claude Code prompts."""
 
     @staticmethod
-    def messages_to_prompt(messages: List[Message]) -> tuple[str, Optional[str]]:
+    def messages_to_parts(messages: List[Message]) -> tuple[List[str], Optional[str]]:
         """
-        Convert OpenAI messages to Claude Code prompt format.
-        Returns (prompt, system_prompt)
+        Convert OpenAI messages to one text part per conversation message.
+        Returns (parts, system_prompt).
+
+        Parts are sent to Claude as separate content blocks so the prompt cache can
+        match a conversation's earlier blocks when the next request appends to it.
+        Flattening everything into one growing string defeats that: a block that
+        changes is never a cache hit, so the whole transcript is re-written each turn.
         """
         system_prompt = None
-        conversation_parts = []
+        parts = []
 
         for message in messages:
             if message.role == "system":
                 # Use the last system message as the system prompt
                 system_prompt = message.content
             elif message.role == "user":
-                conversation_parts.append(f"Human: {message.content}")
+                parts.append(f"Human: {message.content}")
             elif message.role == "assistant":
                 text = message.content or ""
                 for call in message.tool_calls or []:
@@ -29,20 +37,34 @@ class MessageAdapter:
                         f"\n[Called tool {fn.get('name')} with arguments "
                         f"{fn.get('arguments')} (id {call.get('id')})]"
                     )
-                conversation_parts.append(f"Assistant: {text.strip()}")
+                parts.append(f"Assistant: {text.strip()}")
             elif message.role == "tool":
-                conversation_parts.append(
-                    f"Tool result (id {message.tool_call_id}): {message.content or ''}"
-                )
-
-        # Join conversation parts
-        prompt = "\n\n".join(conversation_parts)
+                parts.append(f"Tool result (id {message.tool_call_id}): {message.content or ''}")
 
         # If the last message wasn't from the user, add a prompt for assistant
         if messages and messages[-1].role not in ("user", "tool"):
-            prompt += "\n\nHuman: Please continue."
+            parts.append("Human: Please continue.")
 
-        return prompt, system_prompt
+        return parts, system_prompt
+
+    @staticmethod
+    def messages_to_prompt(messages: List[Message]) -> tuple[str, Optional[str]]:
+        """
+        Convert OpenAI messages to a single Claude Code prompt string.
+        Returns (prompt, system_prompt)
+        """
+        parts, system_prompt = MessageAdapter.messages_to_parts(messages)
+        return "\n\n".join(parts), system_prompt
+
+    @staticmethod
+    def filter_parts(parts: List[str]) -> List[str]:
+        """Filter each part like filter_content, dropping parts left empty.
+
+        Empty text blocks are rejected by the API, and filter_content's fallback text
+        must not be injected per part, so it is only used when nothing is left at all.
+        """
+        filtered = [f for f in (MessageAdapter._strip_content(p) for p in parts) if f]
+        return filtered or [EMPTY_CONTENT_FALLBACK]
 
     @staticmethod
     def filter_content(content: str) -> str:
@@ -50,6 +72,20 @@ class MessageAdapter:
         Filter content for unsupported features and tool usage.
         Remove thinking blocks, tool calls, and image references.
         """
+        if not content:
+            return content
+
+        content = MessageAdapter._strip_content(content)
+
+        # If content is now empty or only whitespace, provide a fallback
+        if not content or content.isspace():
+            return EMPTY_CONTENT_FALLBACK
+
+        return content
+
+    @staticmethod
+    def _strip_content(content: str) -> str:
+        """filter_content without the empty-content fallback."""
         if not content:
             return content
 
@@ -101,13 +137,7 @@ class MessageAdapter:
 
         # Clean up extra whitespace and newlines
         content = re.sub(r"\n\s*\n\s*\n", "\n\n", content)  # Multiple newlines to double
-        content = content.strip()
-
-        # If content is now empty or only whitespace, provide a fallback
-        if not content or content.isspace():
-            return "I understand you're testing the system. How can I help you today?"
-
-        return content
+        return content.strip()
 
     @staticmethod
     def format_claude_response(

@@ -2,7 +2,7 @@ import os
 import tempfile
 import atexit
 import shutil
-from typing import AsyncGenerator, Dict, Any, Optional, List
+from typing import AsyncGenerator, Dict, Any, Optional, List, Union
 from pathlib import Path
 import logging
 
@@ -11,6 +11,43 @@ from src.models import normalize_effort
 from claude_agent_sdk import query, ClaudeAgentOptions, SdkMcpTool, create_sdk_mcp_server
 
 CLIENT_TOOL_SERVER = "client"
+
+# Stops the CLI's side requests (it otherwise sends the whole prompt, uncached, to Haiku
+# to title every session). Telemetry export is unaffected. Opt out by setting it to "0".
+DISABLE_NONESSENTIAL_TRAFFIC_ENV = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
+
+# By default the CLI defers MCP tool schemas: the model must first call its ToolSearch
+# tool to load a client tool, then call the tool itself (two model calls, plus a third
+# once the stub returns). Loading them upfront makes the first model call the real one,
+# so a client-tool request needs a single turn.
+TOOL_SEARCH_ENV = "ENABLE_TOOL_SEARCH"
+
+
+def build_prompt_input(prompt: Union[str, List[str]]):
+    """Turn a prompt into what the SDK's query() takes.
+
+    A list becomes one user message with a text block per item, so the prompt cache can
+    match earlier blocks of a growing conversation. A plain string (or single item)
+    stays a string.
+    """
+    if isinstance(prompt, str):
+        return prompt
+    parts = [p for p in prompt if p]
+    if len(parts) <= 1:
+        return parts[0] if parts else ""
+
+    async def message_stream():
+        yield {
+            "type": "user",
+            "parent_tool_use_id": None,
+            "message": {
+                "role": "user",
+                "content": [{"type": "text", "text": p} for p in parts],
+            },
+        }
+
+    return message_stream()
+
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +137,7 @@ class ClaudeCodeCLI:
 
     async def run_completion(
         self,
-        prompt: str,
+        prompt: Union[str, List[str]],
         system_prompt: Optional[str] = None,
         model: Optional[str] = None,
         stream: bool = True,
@@ -134,6 +171,10 @@ class ClaudeCodeCLI:
                     setting_sources=[],
                     extra_args={"strict-mcp-config": None},
                 )
+                if DISABLE_NONESSENTIAL_TRAFFIC_ENV not in os.environ:
+                    options.env = {**(options.env or {}), DISABLE_NONESSENTIAL_TRAFFIC_ENV: "1"}
+                if client_tools and TOOL_SEARCH_ENV not in os.environ:
+                    options.env = {**(options.env or {}), TOOL_SEARCH_ENV: "false"}
 
                 # Effort: per-request value, else server default (CLAUDE_EFFORT)
                 effort = effort or normalize_effort(os.getenv("CLAUDE_EFFORT"))
@@ -180,7 +221,7 @@ class ClaudeCodeCLI:
                     options.resume = session_id
 
                 # Run the query and yield messages
-                async for message in query(prompt=prompt, options=options):
+                async for message in query(prompt=build_prompt_input(prompt), options=options):
                     if client_tools:
                         calls = [
                             {"id": b.id, "name": b.name[len(prefix) :], "input": b.input}
