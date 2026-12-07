@@ -198,6 +198,11 @@ class ClaudeCodeCLI:
                     options.allowed_tools = allowed_tools
                 if disallowed_tools:
                     options.disallowed_tools = disallowed_tools
+                # Client-tool requests get no built-in tools at all. A deny list misses
+                # built-ins newer CLIs add; the model then calls one, and with max_turns=1
+                # the run ends in error_max_turns with no text.
+                if client_tools:
+                    options.tools = []
 
                 # Expose client-supplied OpenAI tools as stub MCP tools. The run stops
                 # at the first call so the caller can return it as `tool_calls`.

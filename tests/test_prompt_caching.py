@@ -161,6 +161,16 @@ class TestRunCompletionOptions:
             captured = self._run(cli, "hi")
         assert TOOL_SEARCH_ENV not in captured["options"].env
 
+    def test_no_builtin_tools_for_client_tools(self, cli):
+        # With max_turns=1 any built-in tool call ends the run in error_max_turns.
+        tools = [{"type": "function", "function": {"name": "lookup"}}]
+        captured = self._run(cli, "hi", client_tools=tools)
+        assert captured["options"].tools == []
+
+    def test_builtin_tools_untouched_without_client_tools(self, cli):
+        captured = self._run(cli, "hi")
+        assert captured["options"].tools is None
+
     def test_parts_are_streamed_as_blocks(self, cli):
         captured = self._run(cli, ["a", "b"])
         assert not isinstance(captured["prompt"], str)
